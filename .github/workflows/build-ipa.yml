@@ -10,15 +10,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: build-ios-ipa-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build Unsigned IPA
     runs-on: macos-14
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout Source
@@ -29,18 +25,16 @@ jobs:
         with:
           xcode-version: latest
 
-      - name: Show Build Environment
+      - name: Show Environment
         run: |
           xcodebuild -version
           swift --version
-          xcodebuild -showsdks
 
-      - name: Find Project
+      - name: Find Xcode Project
         id: project
         run: |
-          PROJECT=$(find . -maxdepth 5 -name "*.xcodeproj" -print -quit)
-          WORKSPACE=$(find . -maxdepth 5 -name "*.xcworkspace" -print -quit)
-          PACKAGE=$(find . -maxdepth 3 -name "Package.swift" -print -quit)
+          PROJECT=$(find . -name "*.xcodeproj" -print -quit)
+          WORKSPACE=$(find . -name "*.xcworkspace" -print -quit)
 
           if [ -n "$WORKSPACE" ]; then
             echo "type=workspace" >> "$GITHUB_OUTPUT"
@@ -48,65 +42,44 @@ jobs:
           elif [ -n "$PROJECT" ]; then
             echo "type=project" >> "$GITHUB_OUTPUT"
             echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
-          elif [ -n "$PACKAGE" ]; then
-            echo "type=package" >> "$GITHUB_OUTPUT"
-            echo "path=$PACKAGE" >> "$GITHUB_OUTPUT"
           else
-            echo "No Xcode project, workspace or Swift package found."
+            echo "No Xcode project found."
             exit 1
           fi
 
-      - name: Select Scheme
+      - name: Find Scheme
         id: scheme
         run: |
           TYPE="${{ steps.project.outputs.type }}"
           PATH_VALUE="${{ steps.project.outputs.path }}"
 
-          if [ "$TYPE" = "package" ]; then
-            echo "name=Package" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "$TYPE" = "workspace" ]; then
+            xcodebuild -list -json -workspace "$PATH_VALUE" > schemes.json
+          else
+            xcodebuild -list -json -project "$PATH_VALUE" > schemes.json
           fi
 
-          SCHEMES=$(xcodebuild -list -json \
-            -workspace "$PATH_VALUE" 2>/dev/null || true)
+          SCHEME=$(python3 -c '
+          import json
+          d=json.load(open("schemes.json"))
+          key="workspace" if "workspace" in d else "project"
+          print(d[key]["schemes"][0])
+          ')
 
-          if [ "$TYPE" = "project" ]; then
-            SCHEMES=$(xcodebuild -list -json \
-              -project "$PATH_VALUE")
-          fi
+          echo "name=$SCHEME" >> "$GITHUB_OUTPUT"
 
-          echo "$SCHEMES"
-
-          NAME=$(echo "$SCHEMES" | \
-            python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("workspace",d.get("project",{})).get("schemes") or [""])[0])')
-
-          if [ -z "$NAME" ]; then
-            echo "Could not find an Xcode scheme."
-            exit 1
-          fi
-
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Build iOS App
+      - name: Build App
         run: |
           TYPE="${{ steps.project.outputs.type }}"
           PROJECT_PATH="${{ steps.project.outputs.path }}"
           SCHEME="${{ steps.scheme.outputs.name }}"
 
-          if [ "$TYPE" = "package" ]; then
-            xcodebuild \
-              -scheme "$SCHEME" \
-              -sdk iphoneos \
-              -configuration Release \
-              -derivedDataPath build \
-              CODE_SIGNING_ALLOWED=NO \
-              build
-          elif [ "$TYPE" = "workspace" ]; then
+          if [ "$TYPE" = "workspace" ]; then
             xcodebuild \
               -workspace "$PROJECT_PATH" \
               -scheme "$SCHEME" \
-              -sdk iphoneos \
               -configuration Release \
+              -sdk iphoneos \
               -derivedDataPath build \
               CODE_SIGNING_ALLOWED=NO \
               build
@@ -114,8 +87,8 @@ jobs:
             xcodebuild \
               -project "$PROJECT_PATH" \
               -scheme "$SCHEME" \
-              -sdk iphoneos \
               -configuration Release \
+              -sdk iphoneos \
               -derivedDataPath build \
               CODE_SIGNING_ALLOWED=NO \
               build
@@ -127,7 +100,7 @@ jobs:
             -maxdepth 1 -name "*.app" -type d -print -quit)
 
           if [ -z "$APP" ]; then
-            echo "Build failed: .app not found"
+            echo "ERROR: App not found"
             exit 1
           fi
 
@@ -138,7 +111,7 @@ jobs:
 
           ls -lh GodLarp-3105.ipa
 
-      - name: Upload IPA Artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: GodLarp-3105-IPA
