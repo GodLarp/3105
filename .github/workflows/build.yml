@@ -1,0 +1,63 @@
+name: Build IPA (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheme:
+        description: "ឈ្មោះ Scheme (ទុកទទេ = ឈ្មោះ project)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install CocoaPods dependencies
+        run: |
+          if [ -f Podfile ]; then pod install; fi
+
+      - name: Build app
+        env:
+          INPUT_SCHEME: ${{ inputs.scheme }}
+        run: |
+          set -eo pipefail
+          WS=$(find . -maxdepth 3 -name "*.xcworkspace" -not -path "*.xcodeproj/*" -not -path "./Pods/*" | head -n 1)
+          PROJ=$(find . -maxdepth 3 -name "*.xcodeproj" -not -path "./Pods/*" | head -n 1)
+
+          if [ -n "$WS" ]; then
+            TARGET=(-workspace "$WS"); NAME=$(basename "$WS" .xcworkspace)
+          elif [ -n "$PROJ" ]; then
+            TARGET=(-project "$PROJ"); NAME=$(basename "$PROJ" .xcodeproj)
+          else
+            echo "រកមិនឃើញ .xcodeproj ឬ .xcworkspace"; exit 1
+          fi
+
+          SCHEME="${INPUT_SCHEME:-$NAME}"
+
+          xcodebuild "${TARGET[@]}" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          set -eo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry app-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: ipa
+          path: app-unsigned.ipa
+          if-no-files-found: error
